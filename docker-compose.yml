@@ -1,0 +1,11 @@
+services:
+  catan:
+    build: .
+    ports:
+      - "20013:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - BOT_UPLOAD_PASSWORD=${BOT_UPLOAD_PASSWORD:-changeme}
+    restart: unless-stopped
+    mem_limit: 128m

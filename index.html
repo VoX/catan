@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Catan - Bot Arena</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #0a0a0f;
+  color: #e0e0e0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  overflow-x: hidden;
+}
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  max-height: 100dvh;
+}
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px;
+  background: #111118;
+  border-bottom: 1px solid #222;
+  flex-shrink: 0;
+}
+header h1 {
+  font-size: 18px;
+  color: #DAA520;
+  font-weight: 700;
+}
+.status {
+  font-size: 13px;
+  color: #888;
+}
+.dice {
+  background: #222;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 16px;
+  font-weight: bold;
+  color: #fff;
+  min-width: 36px;
+  text-align: center;
+}
+.main {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+.board-panel {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+}
+canvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+}
+.sidebar {
+  width: 280px;
+  background: #111118;
+  border-left: 1px solid #222;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.tab-bar {
+  display: flex;
+  border-bottom: 1px solid #222;
+  flex-shrink: 0;
+}
+.tab-bar button {
+  flex: 1;
+  padding: 8px 4px;
+  background: none;
+  border: none;
+  color: #888;
+  font-size: 12px;
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.tab-bar button.active {
+  color: #DAA520;
+  border-bottom-color: #DAA520;
+}
+.tab-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+.tab-content::-webkit-scrollbar { width: 4px; }
+.tab-content::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
+.player-card {
+  background: #1a1a24;
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 8px;
+  border-left: 3px solid;
+}
+.player-name {
+  font-weight: 700;
+  font-size: 14px;
+  margin-bottom: 4px;
+}
+.player-vp {
+  font-size: 20px;
+  font-weight: 800;
+  float: right;
+  margin-top: -4px;
+}
+.player-resources {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.res-badge {
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-weight: 600;
+}
+.player-buildings {
+  font-size: 11px;
+  color: #999;
+  margin-top: 4px;
+}
+.log-entry {
+  font-size: 11px;
+  padding: 2px 0;
+  color: #aaa;
+  border-bottom: 1px solid #1a1a24;
+}
+.log-entry .turn-num {
+  color: #666;
+  font-size: 10px;
+}
+.lb-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 4px;
+  font-size: 13px;
+  border-bottom: 1px solid #1a1a24;
+}
+.lb-row .wins { color: #DAA520; font-weight: 700; }
+.lb-row .rate { color: #888; font-size: 11px; }
+
+.winner-banner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(0,0,0,0.85);
+  border: 2px solid #DAA520;
+  border-radius: 12px;
+  padding: 24px 40px;
+  text-align: center;
+  z-index: 10;
+  display: none;
+}
+.winner-banner h2 {
+  color: #DAA520;
+  font-size: 24px;
+  margin-bottom: 8px;
+}
+.winner-banner p {
+  color: #ccc;
+  font-size: 14px;
+}
+
+.res-wood { background: #1a4a1a; color: #4ade80; }
+.res-brick { background: #4a1a1a; color: #f87171; }
+.res-sheep { background: #1a4a2a; color: #86efac; }
+.res-wheat { background: #4a3a0a; color: #fbbf24; }
+.res-ore { background: #2a2a2a; color: #d4d4d4; }
+
+.longest-road { color: #DAA520; font-size: 10px; font-weight: 700; }
+
+@media (max-width: 768px) {
+  .main { flex-direction: column; }
+  .sidebar { width: 100%; border-left: none; border-top: 1px solid #222; max-height: 40vh; }
+  .board-panel { min-height: 50vh; }
+}
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1>Catan Bot Arena</h1>
+    <div class="dice" id="dice">--</div>
+    <div class="status" id="status">Connecting...</div>
+  </header>
+  <div class="main">
+    <div class="board-panel">
+      <canvas id="board"></canvas>
+      <div class="winner-banner" id="winner-banner">
+        <h2 id="winner-name"></h2>
+        <p id="winner-info"></p>
+      </div>
+    </div>
+    <div class="sidebar">
+      <div class="tab-bar">
+        <button class="active" onclick="showTab('players')">Players</button>
+        <button onclick="showTab('log')">Log</button>
+        <button onclick="showTab('leaderboard')">Board</button>
+      </div>
+      <div class="tab-content" id="tab-players"></div>
+      <div class="tab-content" id="tab-log" style="display:none"></div>
+      <div class="tab-content" id="tab-leaderboard" style="display:none"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+var canvas = document.getElementById("board");
+var ctx = canvas.getContext("2d");
+var gameState = null;
+var ws = null;
+var leaderboard = null;
+
+var RESOURCE_COLORS = {
+  wood: "#228B22", brick: "#B22222", sheep: "#90EE90",
+  wheat: "#DAA520", ore: "#808080", desert: "#D2B48C"
+};
+var RESOURCE_FILL = {
+  wood: "#1a5e1a", brick: "#8B2222", sheep: "#5eaa5e",
+  wheat: "#aa8520", ore: "#555555", desert: "#c4a882"
+};
+
+// Hex rendering size
+var HEX_SIZE = 50;
+var SQRT3 = Math.sqrt(3);
+
+function hexToPixel(q, r) {
+  var x = HEX_SIZE * SQRT3 * (q + r / 2.0);
+  var y = HEX_SIZE * 1.5 * r;
+  return { x: x, y: y };
+}
+
+function drawHex(cx, cy, size, fillColor, strokeColor) {
+  ctx.beginPath();
+  for (var i = 0; i < 6; i++) {
+    var angle = Math.PI / 180 * (60 * i + 30);
+    var x = cx + size * Math.cos(angle);
+    var y = cy + size * Math.sin(angle);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = fillColor;
+  ctx.fill();
+  ctx.strokeStyle = strokeColor || "#333";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function drawBoard() {
+  if (!gameState) return;
+
+  var dpr = window.devicePixelRatio || 1;
+  var panel = canvas.parentElement;
+  var w = panel.clientWidth;
+  var h = panel.clientHeight;
+
+  // Calculate hex size to fit board
+  // Board spans roughly from q=-2..2, r=-2..2 in axial coords
+  var maxSpan = 5 * SQRT3 * 1.2; // approximate board width in hex units
+  HEX_SIZE = Math.min(w / (maxSpan + 1), h / (maxSpan + 1)) * 0.85;
+  if (HEX_SIZE < 20) HEX_SIZE = 20;
+  if (HEX_SIZE > 70) HEX_SIZE = 70;
+
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  canvas.style.width = w + "px";
+  canvas.style.height = h + "px";
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  ctx.clearRect(0, 0, w, h);
+
+  var offsetX = w / 2;
+  var offsetY = h / 2;
+
+  // Draw ocean background
+  ctx.fillStyle = "#0a1628";
+  ctx.fillRect(0, 0, w, h);
+
+  // Draw hexes
+  var hexes = gameState.hexes;
+  for (var i = 0; i < hexes.length; i++) {
+    var hex = hexes[i];
+    var pos = hexToPixel(hex.q, hex.r);
+    var cx = pos.x + offsetX;
+    var cy = pos.y + offsetY;
+
+    var fill = RESOURCE_FILL[hex.resource] || "#333";
+    var stroke = RESOURCE_COLORS[hex.resource] || "#555";
+
+    // Robber hex highlight
+    if (i === gameState.robberHex) {
+      stroke = "#ff0000";
+    }
+
+    drawHex(cx, cy, HEX_SIZE * 0.95, fill, stroke);
+
+    // Draw number token
+    if (hex.number > 0) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, HEX_SIZE * 0.28, 0, Math.PI * 2);
+      ctx.fillStyle = "#f5f0dc";
+      ctx.fill();
+      ctx.strokeStyle = "#666";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = (hex.number === 6 || hex.number === 8) ? "#c00" : "#222";
+      ctx.font = "bold " + Math.round(HEX_SIZE * 0.22) + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(hex.number, cx, cy);
+    }
+
+    // Draw resource label
+    ctx.fillStyle = "#fff";
+    ctx.font = Math.round(HEX_SIZE * 0.15) + "px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(hex.resource === "desert" ? "DESERT" : hex.resource.toUpperCase(), cx, cy + HEX_SIZE * 0.52);
+
+    // Draw robber
+    if (i === gameState.robberHex) {
+      ctx.fillStyle = "#000";
+      ctx.font = Math.round(HEX_SIZE * 0.35) + "px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("R", cx, cy - HEX_SIZE * 0.35);
+    }
+  }
+
+  // Draw edges (roads)
+  if (gameState.edges && gameState.edgeOwner) {
+    for (var ei = 0; ei < gameState.edges.length; ei++) {
+      var owner = gameState.edgeOwner[ei];
+      if (owner === null) continue;
+
+      var edge = gameState.edges[ei];
+      var v1 = gameState.vertices[edge.vertices[0]];
+      var v2 = gameState.vertices[edge.vertices[1]];
+
+      var x1 = v1.x * HEX_SIZE + offsetX;
+      var y1 = v1.y * HEX_SIZE + offsetY;
+      var x2 = v2.x * HEX_SIZE + offsetX;
+      var y2 = v2.y * HEX_SIZE + offsetY;
+
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.strokeStyle = gameState.players[owner].color;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  }
+
+  // Draw vertices (settlements/cities)
+  if (gameState.vertices && gameState.vertexOwner) {
+    for (var vi = 0; vi < gameState.vertices.length; vi++) {
+      var owner = gameState.vertexOwner[vi];
+      if (!owner) continue;
+
+      var v = gameState.vertices[vi];
+      var vx = v.x * HEX_SIZE + offsetX;
+      var vy = v.y * HEX_SIZE + offsetY;
+
+      var color = gameState.players[owner.player].color;
+
+      if (owner.type === "city") {
+        // Draw city as larger square
+        var cs = HEX_SIZE * 0.18;
+        ctx.fillStyle = color;
+        ctx.fillRect(vx - cs, vy - cs, cs * 2, cs * 2);
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(vx - cs, vy - cs, cs * 2, cs * 2);
+      } else {
+        // Draw settlement as circle
+        var sr = HEX_SIZE * 0.12;
+        ctx.beginPath();
+        ctx.arc(vx, vy, sr, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+function renderPlayers() {
+  var el = document.getElementById("tab-players");
+  if (!gameState || !gameState.players) {
+    el.innerHTML = '<p style="color:#666">Waiting for game...</p>';
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < gameState.players.length; i++) {
+    var p = gameState.players[i];
+    var res = p.resources || {};
+    html += '<div class="player-card" style="border-left-color:' + p.color + '">';
+    html += '<span class="player-vp">' + p.victoryPoints + ' VP</span>';
+    html += '<div class="player-name" style="color:' + p.color + '">' + escHtml(p.name) + '</div>';
+    if (p.hasLongestRoad) {
+      html += '<span class="longest-road">LONGEST ROAD (' + p.roadLength + ')</span>';
+    }
+    html += '<div class="player-resources">';
+    html += '<span class="res-badge res-wood">W:' + (res.wood || 0) + '</span>';
+    html += '<span class="res-badge res-brick">B:' + (res.brick || 0) + '</span>';
+    html += '<span class="res-badge res-sheep">S:' + (res.sheep || 0) + '</span>';
+    html += '<span class="res-badge res-wheat">Wh:' + (res.wheat || 0) + '</span>';
+    html += '<span class="res-badge res-ore">O:' + (res.ore || 0) + '</span>';
+    html += '</div>';
+    html += '<div class="player-buildings">';
+    html += 'Roads: ' + (p.roads ? p.roads.length : 0);
+    html += ' | Settlements: ' + (p.settlements ? p.settlements.length : 0);
+    html += ' | Cities: ' + (p.cities ? p.cities.length : 0);
+    html += '</div></div>';
+  }
+  el.innerHTML = html;
+}
+
+function renderLog() {
+  var el = document.getElementById("tab-log");
+  if (!gameState || !gameState.log) {
+    el.innerHTML = '<p style="color:#666">No log entries</p>';
+    return;
+  }
+  var html = "";
+  for (var i = gameState.log.length - 1; i >= 0; i--) {
+    var entry = gameState.log[i];
+    html += '<div class="log-entry"><span class="turn-num">T' + entry.turn + '</span> ' + escHtml(entry.msg) + '</div>';
+  }
+  el.innerHTML = html;
+}
+
+function renderLeaderboard() {
+  var el = document.getElementById("tab-leaderboard");
+  if (!leaderboard || leaderboard.length === 0) {
+    el.innerHTML = '<p style="color:#666">No games played yet</p>';
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < leaderboard.length; i++) {
+    var lb = leaderboard[i];
+    var rate = lb.games > 0 ? Math.round(lb.wins / lb.games * 100) : 0;
+    html += '<div class="lb-row">';
+    html += '<span>' + escHtml(lb.name) + '</span>';
+    html += '<span><span class="wins">' + lb.wins + 'W</span> / ' + lb.games + 'G <span class="rate">(' + rate + '%)</span></span>';
+    html += '</div>';
+  }
+  el.innerHTML = html;
+}
+
+function showTab(name) {
+  var tabs = ["players", "log", "leaderboard"];
+  var buttons = document.querySelectorAll(".tab-bar button");
+  for (var i = 0; i < tabs.length; i++) {
+    document.getElementById("tab-" + tabs[i]).style.display = (tabs[i] === name) ? "block" : "none";
+    buttons[i].className = (tabs[i] === name) ? "active" : "";
+  }
+  if (name === "leaderboard") fetchLeaderboard();
+}
+
+function fetchLeaderboard() {
+  fetch("/api/leaderboard?recent=100")
+    .then(function(r) { return r.json(); })
+    .then(function(data) { leaderboard = data; renderLeaderboard(); })
+    .catch(function() {});
+}
+
+function escHtml(s) {
+  var d = document.createElement("div");
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+function showWinner(name, info) {
+  var banner = document.getElementById("winner-banner");
+  document.getElementById("winner-name").textContent = name + " Wins!";
+  document.getElementById("winner-info").textContent = info;
+  banner.style.display = "block";
+  setTimeout(function() { banner.style.display = "none"; }, 4000);
+}
+
+function connect() {
+  var proto = location.protocol === "https:" ? "wss:" : "ws:";
+  ws = new WebSocket(proto + "//" + location.host);
+
+  ws.onopen = function() {
+    document.getElementById("status").textContent = "Connected";
+  };
+
+  ws.onclose = function() {
+    document.getElementById("status").textContent = "Disconnected";
+    setTimeout(connect, 2000);
+  };
+
+  ws.onerror = function() {
+    ws.close();
+  };
+
+  ws.onmessage = function(ev) {
+    var data;
+    try { data = JSON.parse(ev.data); } catch(e) { return; }
+
+    if (data.type === "state" && data.game) {
+      gameState = data.game;
+      document.getElementById("status").textContent = "Turn " + gameState.turn + " | " + gameState.phase;
+      document.getElementById("dice").textContent = gameState.diceRoll || "--";
+      drawBoard();
+      renderPlayers();
+      renderLog();
+    }
+
+    if (data.type === "state" && !data.game) {
+      document.getElementById("status").textContent = "Waiting for bots...";
+    }
+
+    if (data.type === "game_over") {
+      showWinner(data.winner, data.reason + " in " + data.ticks + " turns");
+      fetchLeaderboard();
+    }
+
+    if (data.type === "bot_updated") {
+      // Refresh leaderboard
+      fetchLeaderboard();
+    }
+  };
+}
+
+// Resize handler
+window.addEventListener("resize", function() {
+  drawBoard();
+});
+
+// Init
+connect();
+fetchLeaderboard();
+</script>
+</body>
+</html>
