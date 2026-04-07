@@ -2,6 +2,7 @@ var express = require("express");
 var http = require("http");
 var WebSocket = require("ws");
 var crypto = require("crypto");
+var vm = require("vm");
 var fs = require("fs");
 var path = require("path");
 var Database = require("better-sqlite3");
@@ -440,29 +441,46 @@ function calculateLongestRoad(playerIndex) {
 }
 
 function updateLongestRoad() {
-  var longestPlayer = null;
-  var longestLen = game.longestRoadLength;
+  // Recalculate all road lengths from scratch
+  var bestPlayer = null;
+  var bestLen = 0;
 
   for (var i = 0; i < game.players.length; i++) {
     var len = calculateLongestRoad(i);
     game.players[i].roadLength = len;
-    if (len >= 5 && len > longestLen) {
-      longestLen = len;
-      longestPlayer = i;
+    if (len >= 5 && len > bestLen) {
+      bestLen = len;
+      bestPlayer = i;
+    } else if (len >= 5 && len === bestLen && game.longestRoadPlayer === i) {
+      // Tie goes to current holder
+      bestPlayer = i;
     }
   }
 
-  if (longestPlayer !== null && longestPlayer !== game.longestRoadPlayer) {
-    // Remove old longest road bonus
-    if (game.longestRoadPlayer !== null) {
-      game.players[game.longestRoadPlayer].victoryPoints -= 2;
-      game.players[game.longestRoadPlayer].hasLongestRoad = false;
+  // If current holder's road dropped below 5 or below another player, revoke
+  if (game.longestRoadPlayer !== null && bestPlayer !== game.longestRoadPlayer) {
+    game.players[game.longestRoadPlayer].victoryPoints -= 2;
+    game.players[game.longestRoadPlayer].hasLongestRoad = false;
+    if (bestPlayer !== null) {
+      game.longestRoadPlayer = bestPlayer;
+      game.longestRoadLength = bestLen;
+      game.players[bestPlayer].victoryPoints += 2;
+      game.players[bestPlayer].hasLongestRoad = true;
+      addLog(game.players[bestPlayer].name + " takes Longest Road (" + bestLen + ")");
+    } else {
+      addLog(game.players[game.longestRoadPlayer].name + " loses Longest Road");
+      game.longestRoadPlayer = null;
+      game.longestRoadLength = 0;
     }
-    game.longestRoadPlayer = longestPlayer;
-    game.longestRoadLength = longestLen;
-    game.players[longestPlayer].victoryPoints += 2;
-    game.players[longestPlayer].hasLongestRoad = true;
-    addLog(game.players[longestPlayer].name + " takes Longest Road (" + longestLen + ")");
+  } else if (game.longestRoadPlayer === null && bestPlayer !== null) {
+    game.longestRoadPlayer = bestPlayer;
+    game.longestRoadLength = bestLen;
+    game.players[bestPlayer].victoryPoints += 2;
+    game.players[bestPlayer].hasLongestRoad = true;
+    addLog(game.players[bestPlayer].name + " takes Longest Road (" + bestLen + ")");
+  } else if (game.longestRoadPlayer !== null && game.longestRoadPlayer === bestPlayer) {
+    // Update length even if same player
+    game.longestRoadLength = bestLen;
   }
 }
 
@@ -516,6 +534,35 @@ function handleRobber(currentPlayer) {
       }
     }
   }
+}
+
+function stealFromAdjacentPlayer(currentPlayer, hexIdx) {
+  // Find opponents with buildings adjacent to the robber hex
+  var hexVerts = game.board.hexVertices[hexIdx];
+  var stealCandidates = new Set();
+  for (var vi = 0; vi < hexVerts.length; vi++) {
+    var owner = game.vertexOwner[hexVerts[vi]];
+    if (owner && owner.player !== currentPlayer && totalResources(game.players[owner.player]) > 0) {
+      stealCandidates.add(owner.player);
+    }
+  }
+  if (stealCandidates.size === 0) return;
+
+  // Pick a random opponent to steal from
+  var candidates = Array.from(stealCandidates);
+  var victim = candidates[Math.floor(Math.random() * candidates.length)];
+  var victimPlayer = game.players[victim];
+
+  // Pick a random resource from the victim
+  var pool = [];
+  for (var r of RESOURCE_TYPES) {
+    for (var c = 0; c < victimPlayer.resources[r]; c++) pool.push(r);
+  }
+  if (pool.length === 0) return;
+  var stolen = pool[Math.floor(Math.random() * pool.length)];
+  victimPlayer.resources[stolen]--;
+  game.players[currentPlayer].resources[stolen]++;
+  addLog(game.players[currentPlayer].name + " steals from " + victimPlayer.name);
 }
 
 // ============ BOT MANAGEMENT (botchess pattern) ============
@@ -824,7 +871,7 @@ function buildBotState(playerIndex) {
       return { id: h.id, q: h.q, r: h.r, resource: h.resource, number: h.number };
     }),
     vertices: game.board.vertices.map(function(v) {
-      return { id: v.id, x: v.x, y: v.y, hexes: v.hexes, adjacentVertices: v.adjacentVertices };
+      return { id: v.id, x: v.x, y: v.y, hexes: v.hexes, adjacentVertices: v.adjacentVertices, adjacentEdges: v.adjacentEdges };
     }),
     edges: game.board.edges.map(function(e) {
       return { id: e.id, vertices: e.vertices };
@@ -856,16 +903,34 @@ function runBot(playerIndex) {
 
   for (var attempt = 0; attempt < 3; attempt++) {
     try {
-      var wrappedCode = '"use strict";\n' +
-        'var state = JSON.parse(arguments[0]);\n' +
-        'var result = (function() {\n' +
-        player.code + '\n' +
-        'return decideAction(state);\n' +
-        '})();\n' +
-        'return JSON.stringify(result || {});';
+      var sandbox = {
+        JSON: JSON,
+        Math: Math,
+        Array: Array,
+        Object: Object,
+        String: String,
+        Number: Number,
+        Boolean: Boolean,
+        parseInt: parseInt,
+        parseFloat: parseFloat,
+        isNaN: isNaN,
+        isFinite: isFinite,
+        undefined: undefined,
+        NaN: NaN,
+        Infinity: Infinity
+      };
 
-      var fn = new Function(wrappedCode);
-      var resultStr = fn(stateJSON);
+      var wrappedCode = '"use strict";\n' +
+        'var state = JSON.parse(__stateJSON__);\n' +
+        '(function() {\n' +
+        player.code + '\n' +
+        '})();\n' +
+        'var __result__ = decideAction(state);\n' +
+        'JSON.stringify(__result__ || {});';
+
+      sandbox.__stateJSON__ = stateJSON;
+      var context = vm.createContext(sandbox);
+      var resultStr = vm.runInNewContext(wrappedCode, context, { timeout: 1000 });
       return JSON.parse(resultStr);
     } catch (e) {
       console.log("Bot " + player.name + " error (attempt " + (attempt + 1) + "): " + e.message);
@@ -990,7 +1055,9 @@ function processMainTick() {
     // Bot must move robber
     game.phase = "move_robber";
     var action = runBot(pi);
+    var newRobberHex;
     if (action.action === "move_robber" && action.hex !== undefined && action.hex !== game.robberHex && action.hex >= 0 && action.hex < game.board.hexes.length) {
+      newRobberHex = action.hex;
       game.robberHex = action.hex;
       addLog(game.players[pi].name + " moves robber to hex " + action.hex);
     } else {
@@ -1000,9 +1067,12 @@ function processMainTick() {
         if (h !== game.robberHex) candidates.push(h);
       }
       var pick = candidates[Math.floor(Math.random() * candidates.length)];
+      newRobberHex = pick;
       game.robberHex = pick;
       addLog(game.players[pi].name + " moves robber to hex " + pick + " (auto)");
     }
+    // Steal a random resource from an opponent adjacent to the robber's new hex
+    stealFromAdjacentPlayer(pi, newRobberHex);
     game.phase = "main";
   } else {
     distributeResources(game.diceRoll);
