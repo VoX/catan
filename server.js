@@ -29,8 +29,22 @@ var RESOURCE_COLORS = { wood: "#228B22", brick: "#B22222", sheep: "#90EE90", whe
 var COSTS = {
   road: { wood: 1, brick: 1 },
   settlement: { wood: 1, brick: 1, sheep: 1, wheat: 1 },
-  city: { wheat: 2, ore: 3 }
+  city: { wheat: 2, ore: 3 },
+  dev_card: { ore: 1, wheat: 1, sheep: 1 }
 };
+
+// Development card deck composition: 25 total
+var DEV_CARD_TYPES = ["knight", "victory_point", "road_building", "year_of_plenty", "monopoly"];
+function createDevCardDeck() {
+  var deck = [];
+  for (var i = 0; i < 14; i++) deck.push("knight");
+  for (var i = 0; i < 5; i++) deck.push("victory_point");
+  for (var i = 0; i < 2; i++) deck.push("road_building");
+  for (var i = 0; i < 2; i++) deck.push("year_of_plenty");
+  for (var i = 0; i < 2; i++) deck.push("monopoly");
+  shuffle(deck);
+  return deck;
+}
 
 // Standard Catan hex layout: 19 land hexes using axial coordinates
 // Ring 0 (center): 1 hex, Ring 1: 6 hexes, Ring 2: 12 hexes
@@ -259,7 +273,12 @@ function createGame() {
       cities: [],       // vertex indices
       victoryPoints: 0,
       hasLongestRoad: false,
-      roadLength: 0
+      hasLargestArmy: false,
+      roadLength: 0,
+      devCards: [],          // cards in hand (hidden)
+      devCardsBoughtThisTurn: [], // cards bought this turn (can't play same turn)
+      knightsPlayed: 0,
+      devCardPlayedThisTurn: false // only 1 dev card play per turn
     });
   }
 
@@ -284,7 +303,10 @@ function createGame() {
     winner: null,
     winReason: null,
     longestRoadPlayer: null,
-    longestRoadLength: 0
+    longestRoadLength: 0,
+    devCardDeck: createDevCardDeck(),
+    largestArmyPlayer: null,
+    largestArmySize: 0
   };
 }
 
@@ -468,7 +490,37 @@ function updateLongestRoad() {
 
 function recalcVP(playerIndex) {
   var p = game.players[playerIndex];
-  p.victoryPoints = p.settlements.length + p.cities.length * 2 + (p.hasLongestRoad ? 2 : 0);
+  var vpCards = 0;
+  for (var i = 0; i < p.devCards.length; i++) {
+    if (p.devCards[i] === "victory_point") vpCards++;
+  }
+  p.victoryPoints = p.settlements.length + p.cities.length * 2 + (p.hasLongestRoad ? 2 : 0) + (p.hasLargestArmy ? 2 : 0) + vpCards;
+}
+
+function updateLargestArmy() {
+  var largestPlayer = null;
+  var largestSize = game.largestArmySize;
+
+  for (var i = 0; i < game.players.length; i++) {
+    var knights = game.players[i].knightsPlayed;
+    if (knights >= 3 && knights > largestSize) {
+      largestSize = knights;
+      largestPlayer = i;
+    }
+  }
+
+  if (largestPlayer !== null && largestPlayer !== game.largestArmyPlayer) {
+    // Remove old largest army bonus
+    if (game.largestArmyPlayer !== null) {
+      game.players[game.largestArmyPlayer].hasLargestArmy = false;
+      recalcVP(game.largestArmyPlayer);
+    }
+    game.largestArmyPlayer = largestPlayer;
+    game.largestArmySize = largestSize;
+    game.players[largestPlayer].hasLargestArmy = true;
+    recalcVP(largestPlayer);
+    addLog(game.players[largestPlayer].name + " takes Largest Army (" + largestSize + " knights)");
+  }
 }
 
 function addLog(msg) {
@@ -753,13 +805,62 @@ if (!fs.existsSync(path.join(BOTS_DIR, "greedy-bot.js"))) {
 
 // ============ BOT EXECUTION ============
 
+function getPlayableDevCards(playerIndex) {
+  var player = game.players[playerIndex];
+  if (player.devCardPlayedThisTurn) return [];
+  // Cards bought this turn cannot be played
+  var boughtThisTurn = player.devCardsBoughtThisTurn.slice();
+  var playable = [];
+  var seen = {};
+  for (var i = 0; i < player.devCards.length; i++) {
+    var card = player.devCards[i];
+    if (card === "victory_point") continue; // VP cards are never "played"
+    // Check if this card was bought this turn
+    var boughtIdx = boughtThisTurn.indexOf(card);
+    if (boughtIdx !== -1) {
+      boughtThisTurn.splice(boughtIdx, 1);
+      continue;
+    }
+    if (!seen[card]) {
+      seen[card] = true;
+      playable.push(card);
+    }
+  }
+  return playable;
+}
+
+function stealFromPlayer(thiefIndex, victimIndex) {
+  var victim = game.players[victimIndex];
+  var pool = [];
+  for (var r of RESOURCE_TYPES) {
+    for (var c = 0; c < victim.resources[r]; c++) pool.push(r);
+  }
+  if (pool.length === 0) return null;
+  var stolen = pool[Math.floor(Math.random() * pool.length)];
+  victim.resources[stolen]--;
+  game.players[thiefIndex].resources[stolen]++;
+  return stolen;
+}
+
+function getPlayersOnHex(hexIndex, excludePlayer) {
+  var hexVerts = game.board.hexVertices[hexIndex];
+  var players = new Set();
+  for (var vi = 0; vi < hexVerts.length; vi++) {
+    var owner = game.vertexOwner[hexVerts[vi]];
+    if (owner && owner.player !== excludePlayer) {
+      players.add(owner.player);
+    }
+  }
+  return Array.from(players);
+}
+
 function buildBotState(playerIndex) {
   var player = game.players[playerIndex];
   var isSetup = game.phase.startsWith("setup_");
 
   // Determine legal actions and placements
   var legalActions = [];
-  var legalPlacements = { roads: [], settlements: [], cities: [] };
+  var legalPlacements = { roads: [], settlements: [], cities: [], robberHexes: [] };
   var lastSettlement = player.settlements.length > 0 ? player.settlements[player.settlements.length - 1] : undefined;
 
   if (game.phase === "setup_settlement_1" || game.phase === "setup_settlement_2") {
@@ -793,6 +894,18 @@ function buildBotState(playerIndex) {
         legalPlacements.cities = cities;
       }
     }
+    // Buy dev card
+    if (canAfford(player, COSTS.dev_card) && game.devCardDeck.length > 0) {
+      legalActions.push("buy_dev_card");
+    }
+    // Play dev cards (can only play 1 per turn, can't play card bought this turn)
+    if (!player.devCardPlayedThisTurn) {
+      var playableCards = getPlayableDevCards(playerIndex);
+      if (playableCards.indexOf("knight") !== -1) legalActions.push("play_knight");
+      if (playableCards.indexOf("road_building") !== -1) legalActions.push("play_road_building");
+      if (playableCards.indexOf("year_of_plenty") !== -1) legalActions.push("play_year_of_plenty");
+      if (playableCards.indexOf("monopoly") !== -1) legalActions.push("play_monopoly");
+    }
     // Bank trade: can trade 4 of one resource for 1 of another
     for (var r of RESOURCE_TYPES) {
       if (player.resources[r] >= 4) {
@@ -814,6 +927,9 @@ function buildBotState(playerIndex) {
       cities: p.cities.length,
       roadLength: p.roadLength,
       hasLongestRoad: p.hasLongestRoad,
+      hasLargestArmy: p.hasLargestArmy,
+      knightsPlayed: p.knightsPlayed,
+      devCardCount: p.devCards.length,
       color: p.color
     };
   });
@@ -835,6 +951,15 @@ function buildBotState(playerIndex) {
     edgeOwner: game.edgeOwner.slice()
   };
 
+  // Legal robber hexes for knight / move_robber
+  if (game.phase === "move_robber" || legalActions.indexOf("play_knight") !== -1) {
+    for (var h = 0; h < game.board.hexes.length; h++) {
+      if (h !== game.robberHex && game.board.hexes[h].resource !== "desert") {
+        legalPlacements.robberHexes.push(h);
+      }
+    }
+  }
+
   return {
     myIndex: playerIndex,
     turn: game.turn,
@@ -844,6 +969,11 @@ function buildBotState(playerIndex) {
     diceRoll: game.diceRoll,
     robberHex: game.robberHex,
     myResources: Object.assign({}, player.resources),
+    myDevCards: player.devCards.slice(),
+    playableDevCards: player.devCardPlayedThisTurn ? [] : getPlayableDevCards(playerIndex),
+    devCardsInDeck: game.devCardDeck.length,
+    largestArmyPlayer: game.largestArmyPlayer,
+    largestArmySize: game.largestArmySize,
     legalActions: legalActions,
     legalPlacements: legalPlacements
   };
@@ -990,8 +1120,10 @@ function processMainTick() {
     // Bot must move robber
     game.phase = "move_robber";
     var action = runBot(pi);
+    var robberTarget = -1;
     if (action.action === "move_robber" && action.hex !== undefined && action.hex !== game.robberHex && action.hex >= 0 && action.hex < game.board.hexes.length) {
       game.robberHex = action.hex;
+      robberTarget = action.hex;
       addLog(game.players[pi].name + " moves robber to hex " + action.hex);
     } else {
       // Random robber placement
@@ -1001,15 +1133,29 @@ function processMainTick() {
       }
       var pick = candidates[Math.floor(Math.random() * candidates.length)];
       game.robberHex = pick;
+      robberTarget = pick;
       addLog(game.players[pi].name + " moves robber to hex " + pick + " (auto)");
+    }
+    // Steal from a player adjacent to robber hex
+    if (robberTarget >= 0) {
+      var victims = getPlayersOnHex(robberTarget, pi);
+      if (victims.length > 0) {
+        var victimIdx = action.stealFrom !== undefined && victims.indexOf(action.stealFrom) !== -1 ? action.stealFrom : victims[Math.floor(Math.random() * victims.length)];
+        var stolen = stealFromPlayer(pi, victimIdx);
+        if (stolen) addLog(game.players[pi].name + " steals " + stolen + " from " + game.players[victimIdx].name);
+      }
     }
     game.phase = "main";
   } else {
     distributeResources(game.diceRoll);
   }
 
-  // Bot takes actions (up to 10 actions per turn to prevent infinite loops)
-  for (var actionCount = 0; actionCount < 10; actionCount++) {
+  // Reset per-turn dev card state
+  game.players[pi].devCardPlayedThisTurn = false;
+  game.players[pi].devCardsBoughtThisTurn = [];
+
+  // Bot takes actions (up to 15 actions per turn to allow for dev card plays)
+  for (var actionCount = 0; actionCount < 15; actionCount++) {
     game.phase = "main";
     var action = runBot(pi);
     if (!action || action.action === "end_turn") break;
@@ -1065,6 +1211,175 @@ function processMainTick() {
             return;
           }
           continue;
+        }
+      }
+    }
+
+    // === DEV CARD ACTIONS ===
+
+    if (action.action === "buy_dev_card") {
+      if (canAfford(game.players[pi], COSTS.dev_card) && game.devCardDeck.length > 0) {
+        deductCost(game.players[pi], COSTS.dev_card);
+        var card = game.devCardDeck.pop();
+        game.players[pi].devCards.push(card);
+        game.players[pi].devCardsBoughtThisTurn.push(card);
+        recalcVP(pi); // in case it's a VP card
+        addLog(game.players[pi].name + " buys a dev card");
+        if (game.players[pi].victoryPoints >= VP_TO_WIN) {
+          endGame(pi, "victory_points");
+          return;
+        }
+        continue;
+      }
+    }
+
+    if (action.action === "play_knight") {
+      if (!game.players[pi].devCardPlayedThisTurn) {
+        var playable = getPlayableDevCards(pi);
+        if (playable.indexOf("knight") !== -1 && action.hex !== undefined &&
+            action.hex !== game.robberHex && action.hex >= 0 && action.hex < game.board.hexes.length &&
+            game.board.hexes[action.hex].resource !== "desert") {
+          // Remove knight from hand
+          var cardIdx = -1;
+          var boughtThisTurn = game.players[pi].devCardsBoughtThisTurn.slice();
+          for (var ci = 0; ci < game.players[pi].devCards.length; ci++) {
+            if (game.players[pi].devCards[ci] === "knight") {
+              var btIdx = boughtThisTurn.indexOf("knight");
+              if (btIdx !== -1) { boughtThisTurn.splice(btIdx, 1); continue; }
+              cardIdx = ci;
+              break;
+            }
+          }
+          if (cardIdx !== -1) {
+            game.players[pi].devCards.splice(cardIdx, 1);
+            game.players[pi].devCardPlayedThisTurn = true;
+            game.players[pi].knightsPlayed++;
+            game.robberHex = action.hex;
+            addLog(game.players[pi].name + " plays Knight, moves robber to hex " + action.hex);
+            // Steal from a player on that hex
+            var victims = getPlayersOnHex(action.hex, pi);
+            if (victims.length > 0) {
+              var victimIdx = action.stealFrom !== undefined && victims.indexOf(action.stealFrom) !== -1 ? action.stealFrom : victims[Math.floor(Math.random() * victims.length)];
+              var stolen = stealFromPlayer(pi, victimIdx);
+              if (stolen) addLog(game.players[pi].name + " steals " + stolen + " from " + game.players[victimIdx].name);
+            }
+            updateLargestArmy();
+            if (game.players[pi].victoryPoints >= VP_TO_WIN) {
+              endGame(pi, "victory_points");
+              return;
+            }
+            continue;
+          }
+        }
+      }
+    }
+
+    if (action.action === "play_road_building") {
+      if (!game.players[pi].devCardPlayedThisTurn) {
+        var playable = getPlayableDevCards(pi);
+        if (playable.indexOf("road_building") !== -1) {
+          var cardIdx = -1;
+          var boughtThisTurn = game.players[pi].devCardsBoughtThisTurn.slice();
+          for (var ci = 0; ci < game.players[pi].devCards.length; ci++) {
+            if (game.players[pi].devCards[ci] === "road_building") {
+              var btIdx = boughtThisTurn.indexOf("road_building");
+              if (btIdx !== -1) { boughtThisTurn.splice(btIdx, 1); continue; }
+              cardIdx = ci;
+              break;
+            }
+          }
+          if (cardIdx !== -1) {
+            game.players[pi].devCards.splice(cardIdx, 1);
+            game.players[pi].devCardPlayedThisTurn = true;
+            var roadsBuilt = 0;
+            var edges = Array.isArray(action.edges) ? action.edges : [];
+            for (var ri = 0; ri < Math.min(edges.length, 2); ri++) {
+              var edgeId = edges[ri];
+              if (game.players[pi].roads.length >= 15) break;
+              if (edgeId !== undefined && game.edgeOwner[edgeId] === null) {
+                var legalRoads = getLegalRoads(pi, false);
+                if (legalRoads.indexOf(edgeId) !== -1) {
+                  game.edgeOwner[edgeId] = pi;
+                  game.players[pi].roads.push(edgeId);
+                  roadsBuilt++;
+                  addLog(game.players[pi].name + " builds free road at E" + edgeId);
+                }
+              }
+            }
+            addLog(game.players[pi].name + " plays Road Building (" + roadsBuilt + " roads)");
+            updateLongestRoad();
+            if (game.players[pi].victoryPoints >= VP_TO_WIN) {
+              endGame(pi, "victory_points");
+              return;
+            }
+            continue;
+          }
+        }
+      }
+    }
+
+    if (action.action === "play_year_of_plenty") {
+      if (!game.players[pi].devCardPlayedThisTurn) {
+        var playable = getPlayableDevCards(pi);
+        if (playable.indexOf("year_of_plenty") !== -1) {
+          var r1 = action.resource1, r2 = action.resource2;
+          if (RESOURCE_TYPES.indexOf(r1) !== -1 && RESOURCE_TYPES.indexOf(r2) !== -1) {
+            var cardIdx = -1;
+            var boughtThisTurn = game.players[pi].devCardsBoughtThisTurn.slice();
+            for (var ci = 0; ci < game.players[pi].devCards.length; ci++) {
+              if (game.players[pi].devCards[ci] === "year_of_plenty") {
+                var btIdx = boughtThisTurn.indexOf("year_of_plenty");
+                if (btIdx !== -1) { boughtThisTurn.splice(btIdx, 1); continue; }
+                cardIdx = ci;
+                break;
+              }
+            }
+            if (cardIdx !== -1) {
+              game.players[pi].devCards.splice(cardIdx, 1);
+              game.players[pi].devCardPlayedThisTurn = true;
+              game.players[pi].resources[r1]++;
+              game.players[pi].resources[r2]++;
+              addLog(game.players[pi].name + " plays Year of Plenty: " + r1 + " + " + r2);
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    if (action.action === "play_monopoly") {
+      if (!game.players[pi].devCardPlayedThisTurn) {
+        var playable = getPlayableDevCards(pi);
+        if (playable.indexOf("monopoly") !== -1) {
+          var res = action.resource;
+          if (RESOURCE_TYPES.indexOf(res) !== -1) {
+            var cardIdx = -1;
+            var boughtThisTurn = game.players[pi].devCardsBoughtThisTurn.slice();
+            for (var ci = 0; ci < game.players[pi].devCards.length; ci++) {
+              if (game.players[pi].devCards[ci] === "monopoly") {
+                var btIdx = boughtThisTurn.indexOf("monopoly");
+                if (btIdx !== -1) { boughtThisTurn.splice(btIdx, 1); continue; }
+                cardIdx = ci;
+                break;
+              }
+            }
+            if (cardIdx !== -1) {
+              game.players[pi].devCards.splice(cardIdx, 1);
+              game.players[pi].devCardPlayedThisTurn = true;
+              var totalStolen = 0;
+              for (var oi = 0; oi < game.players.length; oi++) {
+                if (oi === pi) continue;
+                var amount = game.players[oi].resources[res] || 0;
+                if (amount > 0) {
+                  game.players[oi].resources[res] = 0;
+                  game.players[pi].resources[res] += amount;
+                  totalStolen += amount;
+                }
+              }
+              addLog(game.players[pi].name + " plays Monopoly on " + res + " (stole " + totalStolen + ")");
+              continue;
+            }
+          }
         }
       }
     }
@@ -1185,7 +1500,10 @@ function serializeState() {
       settlements: p.settlements.slice(),
       cities: p.cities.slice(),
       roadLength: p.roadLength,
-      hasLongestRoad: p.hasLongestRoad
+      hasLongestRoad: p.hasLongestRoad,
+      hasLargestArmy: p.hasLargestArmy,
+      knightsPlayed: p.knightsPlayed,
+      devCardCount: p.devCards.length
     };
   });
 
@@ -1219,7 +1537,10 @@ function serializeState() {
       winner: game.winner,
       winReason: game.winReason,
       longestRoadPlayer: game.longestRoadPlayer,
-      longestRoadLength: game.longestRoadLength
+      longestRoadLength: game.longestRoadLength,
+      largestArmyPlayer: game.largestArmyPlayer,
+      largestArmySize: game.largestArmySize,
+      devCardsRemaining: game.devCardDeck.length
     }
   });
 }
